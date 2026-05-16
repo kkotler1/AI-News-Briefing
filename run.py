@@ -8,15 +8,14 @@ posts top 5 to Slack.
 import os
 import sys
 import json
+import pathlib
 from dotenv import load_dotenv
 load_dotenv()
 import logging
 import re
 import requests
 from datetime import datetime, timedelta, timezone
-from typing import Optional
 from googleapiclient.discovery import build
-from youtube_transcript_api import YouTubeTranscriptApi
 
 # ─────────────────────────────────────────────
 # CONFIG — edit these
@@ -24,59 +23,168 @@ from youtube_transcript_api import YouTubeTranscriptApi
 
 YOUTUBE_API_KEY   = os.getenv("YOUTUBE_API_KEY", "YOUR_YT_API_KEY")
 SLACK_WEBHOOK_URL = os.getenv("SLACK_WEBHOOK_URL", "YOUR_SLACK_WEBHOOK")
-OLLAMA_URL        = "http://localhost:11434/api/generate"
-OLLAMA_MODEL      = "mistral"
 
-# Kyle's stack context — used to personalize relevance scoring
-USER_CONTEXT = """
-The user runs a Minisforum mini PC with Ollama and Mistral for local LLM inference.
-They build MCP (Model Context Protocol) servers on Supabase Edge Functions with Deno/Hono.
-They use Claude API for orchestration and have Open Brain (knowledge capture), Code Forge
-(autonomous coding agent), and Open Wellness (wellness tracking) — all custom-built.
-They want to improve local agent architecture, tool use, multi-agent coordination,
-and are interested in running capable models within modest hardware constraints (~16GB RAM).
-Score relevance based on practical applicability to this specific stack.
-"""
-
-# Search queries — add/remove as you tune signal
-SEARCH_QUERIES = [
-    "AI agent architecture 2025",
-    "MCP model context protocol agents",
-    "local LLM agent Ollama",
-    "agentic AI workflow tools",
-    "multi-agent systems LLM",
-    "LLM tool use function calling",
-    "Claude agent MCP",
-    "AI inference local hardware",
-]
+# Channels to always skip (YouTube channel IDs, UC...)
+BLOCKED_CHANNELS: list[str] = []
 
 # Optional channel allowlist — set to [] to disable
 # Format: YouTube channel IDs (UC...)
 CHANNEL_ALLOWLIST = [
     # "UCbmNph6atAoGfqLoCL_duAg",  # Andrej Karpathy
-    # Add channel IDs here to bias toward trusted sources
+]
+
+KEYWORDS = [
+    "ollama", "local ai", "anthropic", "openai", "claude", "claude code",
+    "cursor", "windsurf", "agentic coding", "aider", "codex", "codex cli",
+    "copilot", "local llm", "self-hosted ai", "on-device ai",
+    "mistral", "qwen", "qwen 3", "llama", "rag", "ai agents", "agentic systems",
+    "hermes agent", "tool use", "function calling",
+    "automation", "workflow automation", "homelab", "vending machine",
+    "self-hosted", "docker", "gemma 4", "grok", "deepseek",
+    "vibe coding", "agents.md", "opencode", "verdent",
+    "multi-agent", "open webui", "lm studio", "nvidia nim",
+    "google gemini", "unsloth", "computer use", "reasoning model",
+    "o3", "open weights", "local inference",
+]
+
+CLICKBAIT_PHRASES = [
+    "you won't believe",
+    "insane results",
+    "mind blowing",
+    "game changer",
+    "i made $",
 ]
 
 MAX_VIDEOS        = 5
-MIN_RELEVANCE     = 7   # 1–10, videos below this are dropped
-MIN_SUBSCRIBERS   = 1000  # Skip channels with fewer subscribers than this
+MIN_SUBSCRIBERS   = 1000
+MIN_LIKE_VIEW_PCT = 1.0   # like/view ratio minimum (%)
+MIN_DURATION_SECS = 300   # 5 minutes — excludes Shorts
 DAYS_LOOKBACK     = 7
 MAX_RESULTS_PER_Q = 8   # YouTube API results per query
-TRANSCRIPT_CHARS  = 6000  # Trim transcript to keep prompt cost reasonable
+
+# Search queries — add/remove as you tune signal
+SEARCH_QUERIES = [
+    "Claude Code vs Codex 2026",
+    "vibe coding AI agents",
+    "local LLM Ollama 2026",
+    "Gemma 4 open source AI",
+    "multi-agent orchestration LLM",
+    "DeepSeek Qwen open weights",
+    "AI coding agent Cursor Codex",
+    "self-hosted AI local inference 2026",
+    "Google Gemini AI tools 2026",
+    "open source reasoning model",
+]
 
 # ─────────────────────────────────────────────
 # LOGGING
 # ─────────────────────────────────────────────
 
+logging.root.handlers.clear()
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
     handlers=[
-        logging.StreamHandler(),
         logging.FileHandler(os.path.expanduser("~/ai-briefing/briefing.log")),
     ]
 )
 log = logging.getLogger(__name__)
+
+
+# ─────────────────────────────────────────────
+# HEURISTIC FILTERS
+# ─────────────────────────────────────────────
+
+_EMOJI_RE = re.compile(
+    "[\U0001F300-\U0001F9FF"
+    "\U00002702-\U000027B0"
+    "\U000024C2-\U0001F251]",
+    re.UNICODE,
+)
+
+
+_NON_LATIN_SCRIPT_RE = re.compile(
+    "["
+    "Ѐ-ԯ"   # Cyrillic
+    "֐-׿"   # Hebrew
+    "؀-ۿ"   # Arabic
+    "ݐ-ݿ"   # Arabic Supplement
+    "ऀ-ॿ"   # Devanagari
+    "฀-๿"   # Thai
+    "぀-ヿ"   # Hiragana / Katakana
+    "一-鿿"   # CJK Unified Ideographs
+    "가-힯"   # Hangul
+    "]"
+)
+
+
+def is_english(video: dict) -> bool:
+    """Return True if the video looks English. Uses YT language metadata when set,
+    falls back to a non-Latin-script check on the title (catches Russian, CJK, etc.
+    when the creator left the language fields blank)."""
+    lang = (video.get("default_audio_language") or video.get("default_language") or "").lower()
+    if lang and not lang.startswith("en"):
+        return False
+    if _NON_LATIN_SCRIPT_RE.search(video.get("title", "")):
+        return False
+    return True
+
+
+def is_clickbait(title: str) -> bool:
+    """Return True if the title should be skipped."""
+    lower = title.lower()
+    # More than 60% of letters are uppercase
+    letters = [c for c in title if c.isalpha()]
+    if letters and sum(c.isupper() for c in letters) / len(letters) > 0.60:
+        return True
+    # 3 or more emoji
+    if len(_EMOJI_RE.findall(title)) >= 3:
+        return True
+    # Clickbait phrases
+    if any(phrase in lower for phrase in CLICKBAIT_PHRASES):
+        return True
+    return False
+
+
+def like_view_ok(view_count: int, like_count: int) -> bool:
+    """Return True if like/view ratio is acceptable (or data is unavailable)."""
+    if view_count <= 0:
+        return True   # no views yet — let through
+    if like_count < 0:
+        return True   # hidden — let through
+    return (like_count / view_count * 100) >= MIN_LIKE_VIEW_PCT
+
+
+def load_seen_video_ids() -> set[str]:
+    """
+    Load all video_ids from previous runs with status 'posted' or 'dry_run'.
+    Returns a set of video_id strings to skip.
+    """
+    seen: set[str] = set()
+    runs_dir = pathlib.Path.home() / "ai-briefing" / "runs"
+    if not runs_dir.exists():
+        return seen
+    for path in runs_dir.glob("*.json"):
+        try:
+            data = json.loads(path.read_text())
+            if data.get("status") in ("posted", "dry_run"):
+                for v in data.get("videos", []):
+                    vid = v.get("video_id")
+                    if vid:
+                        seen.add(vid)
+        except Exception as e:
+            log.warning(f"Could not read run file {path.name}: {e}")
+    return seen
+
+
+def count_keywords(video: dict) -> tuple[int, list[str]]:
+    """Count how many keywords appear in title + description. Returns (count, matched)."""
+    haystack = " ".join([
+        video.get("title", ""),
+        video.get("description", ""),
+    ]).lower()
+    matched = [kw for kw in KEYWORDS if kw in haystack]
+    return len(matched), matched
 
 
 # ─────────────────────────────────────────────
@@ -86,7 +194,7 @@ log = logging.getLogger(__name__)
 def search_videos(youtube, query: str, published_after: str) -> list[dict]:
     """Search YouTube for videos matching query published after date."""
     try:
-        params = dict(
+        res = youtube.search().list(
             part="snippet",
             q=query,
             type="video",
@@ -94,13 +202,7 @@ def search_videos(youtube, query: str, published_after: str) -> list[dict]:
             maxResults=MAX_RESULTS_PER_Q,
             order="relevance",
             relevanceLanguage="en",
-        )
-        if CHANNEL_ALLOWLIST:
-            # YouTube API doesn't support multi-channel search directly,
-            # so we run per-channel searches separately (handled in main)
-            pass
-
-        res = youtube.search().list(**params).execute()
+        ).execute()
         return res.get("items", [])
     except Exception as e:
         log.warning(f"Search failed for '{query}': {e}")
@@ -159,92 +261,6 @@ def iso_duration_to_seconds(duration: str) -> int:
     return h * 3600 + m * 60 + s
 
 
-def get_transcript(video_id: str) -> Optional[str]:
-    """Fetch and trim transcript for a video. Returns None if unavailable."""
-    try:
-        api = YouTubeTranscriptApi()
-        transcript = api.fetch(video_id, languages=["en"])
-        full_text = " ".join(snippet.text for snippet in transcript)
-        return full_text[:TRANSCRIPT_CHARS]
-    except Exception as e:
-        msg = str(e)
-        if any(x in msg.lower() for x in ["disabled", "no transcript", "not available"]):
-            return None
-        log.warning(f"Transcript error for {video_id}: {e}")
-        return None
-
-
-# ─────────────────────────────────────────────
-# OLLAMA SCORING
-# ─────────────────────────────────────────────
-
-def score_video(video: dict, max_retries: int = 3) -> Optional[dict]:
-    """
-    Ask Ollama/Mistral to score and summarize a video.
-    Returns dict with score, key_points, why_it_matters — or None if below threshold.
-    Retries up to max_retries times on JSON parse failure.
-    """
-    title       = video["title"]
-    channel     = video["channel"]
-    description = video.get("description", "")[:500]
-    transcript  = video.get("transcript")
-
-    content_block = f"TRANSCRIPT (trimmed):\n{transcript}" if transcript else \
-                    f"DESCRIPTION:\n{description}\n\n(No transcript available — score based on title/description/channel.)"
-
-    prompt = f"""You are scoring YouTube videos for relevance to a specific user's AI/agent work.
-
-USER CONTEXT:
-{USER_CONTEXT}
-
-VIDEO:
-Title: {title}
-Channel: {channel}
-{content_block}
-
-Respond ONLY with a JSON object, no markdown, no extra text:
-{{
-  "score": <integer 1-10>,
-  "key_points": ["point 1", "point 2", "point 3"],
-  "why_it_matters": "<one sentence tied to the user's specific stack>",
-  "has_transcript": <true|false>
-}}
-
-Score rubric:
-9-10 = Directly actionable for their local agent stack
-7-8  = Relevant concepts, worth reading
-5-6  = Tangentially related
-1-4  = Generic AI content, not useful
-"""
-
-    for attempt in range(1, max_retries + 1):
-        try:
-            response = requests.post(
-                OLLAMA_URL,
-                json={"model": OLLAMA_MODEL, "prompt": prompt, "stream": False},
-                timeout=120,
-            )
-            response.raise_for_status()
-            raw = response.json().get("response", "").strip()
-
-            # Strip markdown code fences if Mistral wraps output in them
-            if raw.startswith("```"):
-                raw = re.sub(r"^```[a-z]*\n?", "", raw)
-                raw = re.sub(r"\n?```$", "", raw)
-
-            result = json.loads(raw)
-            result["has_transcript"] = transcript is not None
-            return result
-        except json.JSONDecodeError as e:
-            log.warning(f"JSON parse failed for '{title}' (attempt {attempt}/{max_retries}): {e}")
-            if attempt == max_retries:
-                log.warning(f"Giving up on '{title}' after {max_retries} attempts")
-                return None
-        except Exception as e:
-            log.warning(f"Scoring failed for '{title}': {e}")
-            return None
-
-
 # ─────────────────────────────────────────────
 # SLACK FORMATTING
 # ─────────────────────────────────────────────
@@ -256,27 +272,27 @@ def format_slack_message(scored_videos: list[dict]) -> dict:
     blocks = [
         {
             "type": "header",
-            "text": {"type": "plain_text", "text": f"🤖 AI Briefing — {today}"}
+            "text": {"type": "plain_text", "text": f"AI Briefing — {today}"}
         },
         {
             "type": "context",
-            "elements": [{"type": "mrkdwn", "text": f"Top {len(scored_videos)} videos from the last 7 days · Scored for your local agent stack"}]
+            "elements": [{"type": "mrkdwn", "text": f"Top {len(scored_videos)} videos from the last 7 days · Scored by keyword relevance"}]
         },
         {"type": "divider"}
     ]
 
     for i, v in enumerate(scored_videos, 1):
-        score       = v["score"]
+        kw_count    = v.get("keyword_count", 0)
         title       = v["title"]
         channel     = v["channel"]
         url         = f"https://www.youtube.com/watch?v={v['video_id']}"
-        key_points  = v.get("key_points", [])
-        why         = v.get("why_it_matters", "")
-        has_tx      = v.get("has_transcript", False)
+        matched_kws = v.get("matched_keywords", [])
         duration    = v.get("duration_str", "")
-        tx_tag      = "" if has_tx else " · _(no transcript — scored on title/description)_"
+        views       = v.get("view_count", 0)
 
-        points_text = "\n".join(f"  • {p}" for p in key_points)
+        kw_text = ", ".join(f"`{k}`" for k in matched_kws[:8])
+        if len(matched_kws) > 8:
+            kw_text += f" +{len(matched_kws) - 8} more"
 
         blocks.append({
             "type": "section",
@@ -284,9 +300,8 @@ def format_slack_message(scored_videos: list[dict]) -> dict:
                 "type": "mrkdwn",
                 "text": (
                     f"*{i}. <{url}|{title}>*\n"
-                    f"📺 {channel}  ·  ⭐ Relevance: *{score}/10*  ·  {duration}{tx_tag}\n\n"
-                    f"*Key points:*\n{points_text}\n\n"
-                    f"💡 *Why it matters:* {why}"
+                    f"📺 {channel}  ·  🔑 {kw_count} keyword{'s' if kw_count != 1 else ''}  ·  {duration}  ·  {views:,} views\n\n"
+                    f"*Matched:* {kw_text or '_(none)_'}"
                 )
             }
         })
@@ -313,6 +328,59 @@ def post_to_slack(payload: dict) -> bool:
 
 
 # ─────────────────────────────────────────────
+# RUN PERSISTENCE
+# ─────────────────────────────────────────────
+
+def save_run_json(top: list[dict], sub_counts: dict, stats: dict, status: str) -> str:
+    """Save structured run output to ~/ai-briefing/runs/YYYY-MM-DD.json."""
+    runs_dir = pathlib.Path.home() / "ai-briefing" / "runs"
+    runs_dir.mkdir(parents=True, exist_ok=True)
+
+    date_str = datetime.now().strftime("%Y-%m-%d")
+    out_path = runs_dir / f"{date_str}.json"
+
+    videos = []
+    for i, v in enumerate(top, 1):
+        subs = sub_counts.get(v.get("channel_id"), -1)
+        videos.append({
+            "rank":             i,
+            "video_id":         v["video_id"],
+            "url":              f"https://www.youtube.com/watch?v={v['video_id']}",
+            "title":            v["title"],
+            "channel":          v["channel"],
+            "channel_id":       v.get("channel_id", ""),
+            "subscriber_count": subs,
+            "published_at":     v.get("published_at", ""),
+            "duration_seconds": v.get("duration_seconds", 0),
+            "duration_str":     v.get("duration_str", ""),
+            "view_count":       v.get("view_count", 0),
+            "like_count":       v.get("like_count", -1),
+            "keyword_count":    v.get("keyword_count", 0),
+            "matched_keywords": v.get("matched_keywords", []),
+        })
+
+    payload = {
+        "date":         date_str,
+        "run_at":       datetime.now(timezone.utc).isoformat(),
+        "status":       status,
+        "slack_posted": status == "posted",
+        "config": {
+            "queries":           SEARCH_QUERIES,
+            "days_lookback":     DAYS_LOOKBACK,
+            "min_subscribers":   MIN_SUBSCRIBERS,
+            "min_like_view_pct": MIN_LIKE_VIEW_PCT,
+            "max_videos":        MAX_VIDEOS,
+        },
+        "stats":  stats,
+        "videos": videos,
+    }
+
+    out_path.write_text(json.dumps(payload, indent=2))
+    log.info(f"Run saved → {out_path}")
+    return str(out_path)
+
+
+# ─────────────────────────────────────────────
 # MAIN
 # ─────────────────────────────────────────────
 
@@ -328,7 +396,7 @@ def main():
     published_after = (datetime.now(timezone.utc) - timedelta(days=DAYS_LOOKBACK)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     # 1. Search all queries, collect unique video IDs
-    seen_ids = set()
+    this_run_ids = set()
     raw_videos = []
 
     for query in SEARCH_QUERIES:
@@ -336,8 +404,8 @@ def main():
         items = search_videos(youtube, query, published_after)
         for item in items:
             vid_id = item["id"]["videoId"]
-            if vid_id not in seen_ids:
-                seen_ids.add(vid_id)
+            if vid_id not in this_run_ids:
+                this_run_ids.add(vid_id)
                 raw_videos.append({
                     "video_id": vid_id,
                     "title": item["snippet"]["title"],
@@ -347,7 +415,8 @@ def main():
                     "published_at": item["snippet"]["publishedAt"],
                 })
 
-    log.info(f"Found {len(raw_videos)} unique videos")
+    videos_found = len(raw_videos)
+    log.info(f"Found {videos_found} unique videos")
 
     # 2. Fetch video details (duration, stats) — batched in groups of 50
     all_ids = [v["video_id"] for v in raw_videos]
@@ -360,9 +429,40 @@ def main():
         mins = secs // 60
         v["duration_seconds"] = secs
         v["duration_str"] = f"{mins}m" if mins < 60 else f"{mins // 60}h {mins % 60}m"
-        v["view_count"] = int(d.get("statistics", {}).get("viewCount", 0))
+        vstats = d.get("statistics", {})
+        v["view_count"] = int(vstats.get("viewCount", 0))
+        v["like_count"] = int(vstats["likeCount"]) if "likeCount" in vstats else -1
+        snip = d.get("snippet", {})
+        v["default_audio_language"] = snip.get("defaultAudioLanguage", "")
+        v["default_language"] = snip.get("defaultLanguage", "")
 
-    # 3. Subscriber filter — skip channels below MIN_SUBSCRIBERS
+    # Language filter — English only (drops e.g. Russian, CJK, Arabic titles)
+    before = len(raw_videos)
+    raw_videos = [v for v in raw_videos if is_english(v)]
+    log.info(f"Language filter (English only): {before} → {len(raw_videos)} videos ({before - len(raw_videos)} removed)")
+
+    # Duration filter — exclude Shorts (< 5 minutes)
+    before = len(raw_videos)
+    raw_videos = [v for v in raw_videos if v.get("duration_seconds", 0) >= MIN_DURATION_SECS]
+    log.info(f"Duration filter (<{MIN_DURATION_SECS}s): {before} → {len(raw_videos)} videos ({before - len(raw_videos)} removed)")
+
+    # 3. Blocked channels filter
+    if BLOCKED_CHANNELS:
+        blocked_set = set(BLOCKED_CHANNELS)
+        raw_videos = [v for v in raw_videos if v.get("channel_id") not in blocked_set]
+
+    # 4. Deduplication — skip videos already posted in previous runs
+    seen_ids = load_seen_video_ids()
+    before = len(raw_videos)
+    raw_videos = [v for v in raw_videos if v["video_id"] not in seen_ids]
+    log.info(f"Dedup filter: {before} → {len(raw_videos)} videos ({before - len(raw_videos)} duplicates removed)")
+
+    # 5. Clickbait title filter
+    before = len(raw_videos)
+    raw_videos = [v for v in raw_videos if not is_clickbait(v["title"])]
+    log.info(f"Clickbait filter: {before} → {len(raw_videos)} videos ({before - len(raw_videos)} removed)")
+
+    # 6. Subscriber filter — skip channels below MIN_SUBSCRIBERS
     channel_ids = list({v["channel_id"] for v in raw_videos if v.get("channel_id")})
     sub_counts = get_channel_subscribers(youtube, channel_ids)
     before = len(raw_videos)
@@ -371,40 +471,44 @@ def main():
         if sub_counts.get(v.get("channel_id"), 0) >= MIN_SUBSCRIBERS
         or sub_counts.get(v.get("channel_id")) == -1  # hidden count — let through
     ]
-    removed = before - len(raw_videos)
-    log.info(f"Subscriber filter (<{MIN_SUBSCRIBERS}): {before} → {len(raw_videos)} videos ({removed} removed)")
+    after_sub_filter = len(raw_videos)
+    log.info(f"Subscriber filter (<{MIN_SUBSCRIBERS}): {before} → {after_sub_filter} videos ({before - after_sub_filter} removed)")
 
-    # 4. Channel allowlist filter (if configured)
+    # 7. Like/view ratio filter
+    before = len(raw_videos)
+    raw_videos = [v for v in raw_videos if like_view_ok(v["view_count"], v["like_count"])]
+    log.info(f"Like/view filter (<{MIN_LIKE_VIEW_PCT}%): {before} → {len(raw_videos)} videos ({before - len(raw_videos)} removed)")
+
+    # 8. Channel allowlist filter (if configured)
     if CHANNEL_ALLOWLIST:
         allowed_ids = set(CHANNEL_ALLOWLIST)
         filtered = [v for v in raw_videos if v.get("channel_id") in allowed_ids]
         raw_videos = filtered or raw_videos  # Falls back to all if allowlist produces 0 results
 
-    # 5. Fetch transcripts
+    # 9. Score by keyword matching
     for v in raw_videos:
-        log.info(f"Fetching transcript: {v['title'][:60]}")
-        v["transcript"] = get_transcript(v["video_id"])
+        count, matched = count_keywords(v)
+        v["keyword_count"] = count
+        v["matched_keywords"] = matched
 
-    # 6. Score with Ollama
-    scored = []
-    for v in raw_videos:
-        log.info(f"Scoring: {v['title'][:60]}")
-        result = score_video(v)
-        if result and result.get("score", 0) >= MIN_RELEVANCE:
-            v.update(result)
-            scored.append(v)
+    # 10. Sort by keyword count desc, then view count desc; cap at MAX_VIDEOS
+    raw_videos.sort(key=lambda x: (x["keyword_count"], x["view_count"]), reverse=True)
+    top = raw_videos[:MAX_VIDEOS]
 
-    # 7. Sort by score desc, cap at MAX_VIDEOS
-    scored.sort(key=lambda x: x.get("score", 0), reverse=True)
-    top = scored[:MAX_VIDEOS]
+    log.info(f"Top {len(top)} videos selected after heuristic scoring")
 
-    log.info(f"{len(scored)} videos scored ≥{MIN_RELEVANCE}, posting top {len(top)}")
+    stats = {
+        "videos_found":            videos_found,
+        "after_subscriber_filter": after_sub_filter,
+        "posted":                  len(top),
+    }
 
     if not top:
         log.info("No relevant videos found today — skipping Slack post")
+        save_run_json([], sub_counts, stats, "no_results")
         return
 
-    # 8. Format and post (or print for dry run)
+    # 11. Format and post (or print for dry run)
     payload = format_slack_message(top)
 
     if dry_run:
@@ -413,20 +517,18 @@ def main():
             subs = sub_counts.get(v.get("channel_id"), "?")
             subs_str = "hidden" if subs == -1 else f"{subs:,}"
             print(f"\n{'='*60}")
-            print(f"#{i} [{v.get('score')}/10] {v['title']}")
+            print(f"#{i} [{v.get('keyword_count')} keywords] {v['title']}")
             print(f"    Channel : {v['channel']} ({subs_str} subs)")
             print(f"    Duration: {v.get('duration_str', '?')}  |  Views: {v.get('view_count', 0):,}")
             print(f"    URL     : https://www.youtube.com/watch?v={v['video_id']}")
-            print(f"    Transcript: {'yes' if v.get('transcript') else 'no'}")
-            print(f"    Key points:")
-            for p in v.get("key_points", []):
-                print(f"      • {p}")
-            print(f"    Why it matters: {v.get('why_it_matters', '')}")
+            print(f"    Keywords: {', '.join(v.get('matched_keywords', []))}")
         print(f"\n{'='*60}")
-        log.info("=== DRY Run complete — Slack NOT posted ===")
+        save_run_json(top, sub_counts, stats, "dry_run")
+        log.info("=== Dry run complete — Slack NOT posted ===")
     else:
         success = post_to_slack(payload)
         log.info("Posted to Slack ✓" if success else "Slack post failed ✗")
+        save_run_json(top, sub_counts, stats, "posted" if success else "slack_failed")
         log.info("=== Done ===")
 
 
