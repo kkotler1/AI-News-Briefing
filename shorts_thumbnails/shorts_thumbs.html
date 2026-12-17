@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Anton&family=Inter:wght@600;700;800&display=block" rel="stylesheet">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#222;font-family:Inter,Arial,sans-serif}
+  .frame{width:1080px;height:1920px;position:relative;overflow:hidden;margin:0 0 40px}
+  .anton{font-family:Anton,Impact,sans-serif;text-transform:uppercase;line-height:.98;letter-spacing:.5px}
+  .photo{position:absolute;background:#fff;padding:14px;box-shadow:0 18px 40px rgba(0,0,0,.45)}
+  .photo img{display:block;width:100%;height:100%;object-fit:cover}
+
+  /* ---------- A: COLD OPEN (red speech bubble) ---------- */
+  #cold{background:#e8120c}
+  #cold .bubble{position:absolute;left:70px;right:70px;top:250px;background:#fff;border-radius:48px;padding:60px 56px 70px;box-shadow:0 14px 0 rgba(0,0,0,.12)}
+  #cold .bubble .anton{font-size:190px;color:#0b0b0b;text-align:center}
+  #cold .bubble:after{content:"";position:absolute;bottom:-88px;right:210px;border-left:40px solid transparent;border-right:70px solid transparent;border-top:92px solid #fff}
+  #cold .photo{left:60px;top:900px;width:700px;height:560px;transform:rotate(-3deg)}
+  #cold .sub{position:absolute;left:60px;right:60px;top:1530px;color:#fff;font-size:170px;text-align:left}
+  #cold .sub b{color:#0b0b0b;font-weight:400}
+
+  /* ---------- B: FOREIGN LANGUAGE (error dialog) ---------- */
+  #lang{background:radial-gradient(ellipse at 60% 40%,#2a0606 0%,#0a0a0a 60%,#000 100%)}
+  #lang .top{position:absolute;left:60px;right:60px;top:170px;color:#fff;font-size:150px;text-align:center}
+  #lang .top em{font-style:normal;color:#ff2a1f}
+  #lang .dlg{position:absolute;left:60px;right:60px;top:720px;background:#d6d6d6;border:3px solid #9a9a9a;box-shadow:0 30px 60px rgba(0,0,0,.6)}
+  #lang .bar{background:#e8120c;color:#fff;font-weight:700;font-size:46px;padding:16px 26px;display:flex;justify-content:space-between;align-items:center}
+  #lang .bar .x{background:#d6d6d6;color:#333;width:54px;height:48px;display:flex;align-items:center;justify-content:center;font-size:34px;border:2px solid #888}
+  #lang .body{display:flex;gap:40px;padding:56px 50px 30px;align-items:flex-start}
+  #lang .icon{flex:0 0 150px;height:150px;border-radius:50%;background:#e8120c;color:#fff;font-size:110px;font-weight:800;display:flex;align-items:center;justify-content:center;border:6px solid #fff;box-shadow:0 0 0 3px #b10}
+  #lang .msg{font-size:72px;font-weight:700;color:#333;line-height:1.18}
+  #lang .msg s{text-decoration-thickness:6px;text-decoration-color:#e8120c}
+  #lang .ok{margin:20px auto 50px;width:300px;text-align:center;font-size:48px;font-weight:700;color:#333;padding:16px 0;background:#e2e2e2;border:3px solid #777;box-shadow:inset -3px -3px 0 #999,inset 3px 3px 0 #fff}
+  #lang .photo{left:60px;top:1290px;width:620px;height:480px;transform:rotate(-4deg)}
+
+  /* ---------- C: OPTIMIST (requirements checklist) ---------- */
+  #opt{background:radial-gradient(ellipse at 80% 85%,#5a0a12 0%,#1a0507 45%,#080808 100%)}
+  #opt .card{position:absolute;left:60px;right:60px;top:220px;background:#f2ead8;padding:60px 60px 70px;transform:rotate(-1.5deg);box-shadow:0 26px 50px rgba(0,0,0,.55)}
+  #opt .card h2{font-size:120px;color:#141414;border-bottom:9px solid #d4222a;padding-bottom:22px;margin-bottom:46px;font-weight:400}
+  #opt .row{display:flex;align-items:center;gap:34px;margin:34px 0}
+  #opt .box{flex:0 0 96px;height:96px;border:6px solid #444;display:flex;align-items:center;justify-content:center;font-size:84px;font-family:Inter;font-weight:800}
+  #opt .no .box{color:#d4222a}
+  #opt .yes .box{color:#1d9a3a}
+  #opt .row span{font-size:74px;color:#1a1a1a}
+  #opt .no span{text-decoration:line-through;text-decoration-color:#d4222a;text-decoration-thickness:8px;color:#5a2a2a}
+  #opt .photo{right:60px;top:1060px;width:560px;height:440px;transform:rotate(3deg)}
+  #opt .side{position:absolute;left:60px;right:60px;top:1540px;color:#fff;font-size:165px}
+  #opt .side em{font-style:normal;color:#ff2a35}
+</style></head><body>
+
+<!-- A: Stop Saying You're Not Technical (cold open) -->
+<div class="frame" id="cold">
+  <div class="bubble"><div class="anton">“I’M NOT<br>TECHNICAL”</div></div>
+  <div class="photo"><img src="PHOTO" style="object-position:30% 50%"></div>
+  <div class="sub anton">STOP SAYING<br><b>THIS.</b></div>
+</div>
+
+<!-- B: Coding Used to Be a Foreign Language -->
+<div class="frame" id="lang">
+  <div class="top anton">CODING WAS A<br><em>FOREIGN LANGUAGE</em></div>
+  <div class="dlg">
+    <div class="bar"><span>Translator</span><span class="x">✕</span></div>
+    <div class="body">
+      <div class="icon">✕</div>
+      <div class="msg">You speak English.<br>AI speaks code.</div>
+    </div>
+    <div class="ok">OK</div>
+  </div>
+  <div class="photo"><img src="PHOTO" style="object-position:30% 50%"></div>
+</div>
+
+<!-- C: Why I'm an AI Optimist -->
+<div class="frame" id="opt">
+  <div class="card">
+    <h2 class="anton">WHAT AI MEANS FOR YOU</h2>
+    <div class="row no"><div class="box">✕</div><span class="anton">REPLACES YOU</span></div>
+    <div class="row no"><div class="box">✕</div><span class="anton">ONLY FOR CODERS</span></div>
+    <div class="row yes"><div class="box">✓</div><span class="anton">BUILDS WHAT YOU DESCRIBE</span></div>
+  </div>
+  <div class="photo"><img src="PHOTO" style="object-position:30% 50%"></div>
+  <div class="side anton">WHY I’M AN<br>AI <em>OPTIMIST</em></div>
+</div>
+</body></html>
