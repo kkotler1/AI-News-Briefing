@@ -1,6 +1,6 @@
 const {chromium}=require('playwright');const fs=require('fs');const path=require('path');
 (async()=>{
- const dir=process.argv[2], photo=process.argv[3]||'photo_standin.jpg', scale=+process.argv[4]||1;
+ const dir=process.argv[2], photo=process.argv[3]||'grandma.jpg', scale=+process.argv[4]||1;
  let html=fs.readFileSync(path.join(dir,'shorts_thumbs.html'),'utf8').replaceAll('src="PHOTO"',`src="${photo}"`);
  fs.writeFileSync(path.join(dir,'_r.html'),html);
  const b=await chromium.launch();const p=await b.newPage({viewport:{width:1080,height:1920},deviceScaleFactor:scale});
